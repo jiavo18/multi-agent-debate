@@ -61,10 +61,31 @@ st.markdown(
 # ============================================================================
 # 初始化 LLM
 # ============================================================================
-def get_llm():
+def get_api_key():
+    """
+    获取 DeepSeek API Key
+    优先级：侧边栏用户输入 > Streamlit Secrets > 环境变量
+    """
+    # 优先使用侧边栏用户输入的 Key
+    user_key = st.session_state.get("user_api_key", "").strip()
+    if user_key:
+        return user_key
+
+    # 其次尝试 Streamlit Secrets
+    try:
+        secret_key = st.secrets["DEEPSEEK_API_KEY"]
+        if secret_key:
+            return secret_key
+    except (KeyError, FileNotFoundError):
+        pass
+
+    return None
+
+
+def get_llm(api_key):
     """获取 DeepSeek ChatOpenAI 实例"""
     return ChatOpenAI(
-        api_key=st.secrets["DEEPSEEK_API_KEY"],
+        api_key=api_key,
         base_url="https://api.deepseek.com",
         model="deepseek-chat",
         temperature=0.7,
@@ -200,14 +221,6 @@ def get_agent_response(llm, agent_type, topic, affirmative_args="", negative_arg
     return response.content
 
 # ============================================================================
-# 初始化会话状态
-# ============================================================================
-if "debate_history" not in st.session_state:
-    st.session_state.debate_history = []  # 存储每次辩论的记录
-if "current_topic" not in st.session_state:
-    st.session_state.current_topic = ""
-
-# ============================================================================
 # 标题区域
 # ============================================================================
 st.markdown('<div class="main-title">🎙️ 多智能体辩论系统</div>', unsafe_allow_html=True)
@@ -217,16 +230,94 @@ st.markdown(
 )
 
 # ============================================================================
-# 侧边栏 —— 使用说明
+# 初始化会话状态（需要在侧边栏之前）
+# ============================================================================
+if "debate_history" not in st.session_state:
+    st.session_state.debate_history = []
+if "current_topic" not in st.session_state:
+    st.session_state.current_topic = ""
+if "user_api_key" not in st.session_state:
+    st.session_state.user_api_key = ""
+if "key_saved" not in st.session_state:
+    st.session_state.key_saved = False
+
+# ============================================================================
+# 侧边栏 —— API Key 配置 + 使用说明
 # ============================================================================
 with st.sidebar:
+    # ---- 🔑 API Key 配置 ----
+    st.header("🔑 API Key 配置")
+
+    # 检查是否已有 Streamlit Secrets 中的 Key
+    has_secret_key = False
+    try:
+        has_secret_key = bool(st.secrets.get("DEEPSEEK_API_KEY"))
+    except (KeyError, FileNotFoundError):
+        pass
+
+    if has_secret_key:
+        st.success("✅ 已检测到云端配置的 API Key")
+    elif st.session_state.key_saved and st.session_state.user_api_key:
+        st.success("✅ 已使用你输入的 API Key")
+    else:
+        st.warning("⚠️ 请先输入你的 DeepSeek API Key")
+
+    with st.form("api_key_form", clear_on_submit=False):
+        user_key = st.text_input(
+            "DeepSeek API Key",
+            type="password",
+            value=st.session_state.user_api_key,
+            placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            help="输入后点击「保存 Key」即可开始辩论。不会存储在服务器上。",
+            label_visibility="visible",
+        )
+        col_save, col_clear = st.columns(2)
+        with col_save:
+            save_clicked = st.form_submit_button(
+                "💾 保存 Key", use_container_width=True, type="primary"
+            )
+        with col_clear:
+            clear_clicked = st.form_submit_button(
+                "🗑️ 清除 Key", use_container_width=True
+            )
+
+    if save_clicked and user_key.strip():
+        st.session_state.user_api_key = user_key.strip()
+        st.session_state.key_saved = True
+        st.rerun()
+
+    if clear_clicked:
+        st.session_state.user_api_key = ""
+        st.session_state.key_saved = False
+        st.rerun()
+
+    st.markdown("---")
+
+    # ---- 申请 Key 指引 ----
+    with st.expander("💡 如何获取 API Key？"):
+        st.markdown(
+            """
+        1. 访问 [platform.deepseek.com](https://platform.deepseek.com)
+        2. 注册 / 登录账号
+        3. 进入 **API Keys** 页面
+        4. 点击「创建 API Key」并复制
+        5. 粘贴到左侧输入框，点击「保存 Key」
+
+        > 💰 新用户通常有免费额度
+        """
+        )
+
+    st.markdown("---")
+
+    # ---- 📖 使用说明 ----
     st.header("📖 使用说明")
     st.markdown(
         """
-    1. **输入话题**：在底部输入框中输入任意你想辩论的话题
-    2. **开始辩论**：点击 "开始辩论" 按钮
-    3. **观看辩论**：观察正方、反方和裁判的实时发言
-    4. **连续辩论**：输入新话题即可开启新一轮辩论
+    1. **配置 Key**：在左侧输入你的 DeepSeek API Key
+    2. **输入话题**：在底部输入框中输入你想辩论的话题
+    3. **开始辩论**：点击 "开始辩论" 按钮
+    4. **观看辩论**：观察正方、反方和裁判的实时发言
+    5. **连续辩论**：输入新话题即可开启新一轮辩论
 
     ---
     ### 🎭 角色介绍
@@ -268,80 +359,89 @@ if start_debate:
     if not topic.strip():
         st.warning("⚠️ 请先输入一个辩论话题！")
     else:
-        st.session_state.current_topic = topic.strip()
-
-        # ---- 显示本轮辩论标题 ----
-        st.markdown("---")
-        st.markdown(f"## 📌 本轮辩论话题：**{topic.strip()}**")
-        st.markdown(f"*辩论开始时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*")
-
-        try:
-            llm = get_llm()
-
-            # ---- 正方发言 ----
-            with st.status("🟢 **正方正在思考中……**", expanded=True) as status_affirmative:
-                affirmative_response = get_agent_response(llm, "affirmative", topic.strip())
-                status_affirmative.update(
-                    label="🟢 **正方发言完毕**", state="complete", expanded=False
-                )
-
-            with st.container():
-                with st.chat_message("user", avatar="🟢"):
-                    st.markdown("### 正方（支持方）")
-                with st.chat_message("assistant", avatar="💬"):
-                    st.markdown(affirmative_response)
-
-            # ---- 反方发言 ----
-            with st.status("🔴 **反方正在思考中……**", expanded=True) as status_negative:
-                negative_response = get_agent_response(llm, "negative", topic.strip())
-                status_negative.update(
-                    label="🔴 **反方发言完毕**", state="complete", expanded=False
-                )
-
-            with st.container():
-                with st.chat_message("user", avatar="🔴"):
-                    st.markdown("### 反方（反对方）")
-                with st.chat_message("assistant", avatar="💬"):
-                    st.markdown(negative_response)
-
-            # ---- 裁判总结 ----
-            with st.status("⚖️ **裁判正在总结中……**", expanded=True) as status_judge:
-                judge_response = get_agent_response(
-                    llm, "judge", topic.strip(), affirmative_response, negative_response
-                )
-                status_judge.update(
-                    label="⚖️ **裁判总结完毕**", state="complete", expanded=True
-                )
-
-            with st.container():
-                with st.chat_message("user", avatar="⚖️"):
-                    st.markdown("### 裁判（公正评判）")
-                with st.chat_message("assistant", avatar="💬"):
-                    st.markdown(judge_response)
-
-            # ---- 辩论结束标记 ----
-            st.markdown('<hr class="debate-divider">', unsafe_allow_html=True)
-            st.success("✅ 本轮辩论已结束！输入新话题即可开启下一轮。")
-
-            # ---- 保存到历史记录 ----
-            st.session_state.debate_history.append(
-                {
-                    "topic": topic.strip(),
-                    "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                    "affirmative": affirmative_response,
-                    "negative": negative_response,
-                    "judge": judge_response,
-                }
-            )
-
-        except Exception as e:
-            st.error(f"❌ 辩论过程中出现错误：{str(e)}")
+        # ---- 检查 API Key ----
+        api_key = get_api_key()
+        if not api_key:
+            st.error("❌ 未检测到 DeepSeek API Key！")
             st.info(
-                "💡 请检查：\n"
-                "1. DeepSeek API Key 是否正确配置\n"
-                "2. 网络连接是否正常\n"
-                "3. API 额度是否充足"
+                "💡 请在左侧边栏输入你的 DeepSeek API Key，然后点击「保存 Key」。\n\n"
+                "如果你还没有 Key，请访问 [platform.deepseek.com](https://platform.deepseek.com) 注册获取。"
             )
+        else:
+            st.session_state.current_topic = topic.strip()
+
+            # ---- 显示本轮辩论标题 ----
+            st.markdown("---")
+            st.markdown(f"## 📌 本轮辩论话题：**{topic.strip()}**")
+            st.markdown(f"*辩论开始时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*")
+
+            try:
+                llm = get_llm(api_key)
+
+                # ---- 正方发言 ----
+                with st.status("🟢 **正方正在思考中……**", expanded=True) as status_affirmative:
+                    affirmative_response = get_agent_response(llm, "affirmative", topic.strip())
+                    status_affirmative.update(
+                        label="🟢 **正方发言完毕**", state="complete", expanded=False
+                    )
+
+                with st.container():
+                    with st.chat_message("user", avatar="🟢"):
+                        st.markdown("### 正方（支持方）")
+                    with st.chat_message("assistant", avatar="💬"):
+                        st.markdown(affirmative_response)
+
+                # ---- 反方发言 ----
+                with st.status("🔴 **反方正在思考中……**", expanded=True) as status_negative:
+                    negative_response = get_agent_response(llm, "negative", topic.strip())
+                    status_negative.update(
+                        label="🔴 **反方发言完毕**", state="complete", expanded=False
+                    )
+
+                with st.container():
+                    with st.chat_message("user", avatar="🔴"):
+                        st.markdown("### 反方（反对方）")
+                    with st.chat_message("assistant", avatar="💬"):
+                        st.markdown(negative_response)
+
+                # ---- 裁判总结 ----
+                with st.status("⚖️ **裁判正在总结中……**", expanded=True) as status_judge:
+                    judge_response = get_agent_response(
+                        llm, "judge", topic.strip(), affirmative_response, negative_response
+                    )
+                    status_judge.update(
+                        label="⚖️ **裁判总结完毕**", state="complete", expanded=True
+                    )
+
+                with st.container():
+                    with st.chat_message("user", avatar="⚖️"):
+                        st.markdown("### 裁判（公正评判）")
+                    with st.chat_message("assistant", avatar="💬"):
+                        st.markdown(judge_response)
+
+                # ---- 辩论结束标记 ----
+                st.markdown('<hr class="debate-divider">', unsafe_allow_html=True)
+                st.success("✅ 本轮辩论已结束！输入新话题即可开启下一轮。")
+
+                # ---- 保存到历史记录 ----
+                st.session_state.debate_history.append(
+                    {
+                        "topic": topic.strip(),
+                        "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        "affirmative": affirmative_response,
+                        "negative": negative_response,
+                        "judge": judge_response,
+                    }
+                )
+
+            except Exception as e:
+                st.error(f"❌ 辩论过程中出现错误：{str(e)}")
+                st.info(
+                    "💡 请检查：\n"
+                    "1. DeepSeek API Key 是否正确有效\n"
+                    "2. 网络连接是否正常\n"
+                    "3. API 账户余额是否充足"
+                )
 
 # ============================================================================
 # 历史记录展示
